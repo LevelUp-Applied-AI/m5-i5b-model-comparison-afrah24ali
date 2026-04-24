@@ -14,10 +14,12 @@ Tests:     pytest tests/ -v
 
 import os
 from datetime import datetime
+from pyexpat import model
 
 # Use a non-interactive matplotlib backend so plots save cleanly in CI
 # and on headless environments.
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -31,8 +33,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (PrecisionRecallDisplay, average_precision_score,
                              make_scorer, precision_score, recall_score,
                              f1_score, accuracy_score)
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold,train_test_split
 from sklearn.pipeline import Pipeline
+from sklearn.base import clone
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
@@ -43,191 +46,167 @@ NUMERIC_FEATURES = ["tenure", "monthly_charges", "total_charges",
 
 
 def load_and_preprocess(filepath="data/telecom_churn.csv", random_state=42):
-    """Load the Petra Telecom dataset and split into train/test sets.
+    
+    df =pd.read_csv(filepath)
+    X=df[NUMERIC_FEATURES]
+    y=df["churned"]
+    X_train,X_test,y_train,y_test = train_test_split(
+        X,
+        y,
+        test_size=0.2,
+        stratify=y,
+        random_state=random_state
 
-    Uses an 80/20 stratified split. Features are the 8 NUMERIC_FEATURES
-    columns. Target is `churned`.
-
-    Args:
-        filepath: Path to telecom_churn.csv.
-        random_state: Random seed for reproducible split.
-
-    Returns:
-        Tuple (X_train, X_test, y_train, y_test) where X contains only
-        NUMERIC_FEATURES and y is the `churned` column.
-    """
-    # TODO: Load the CSV, select NUMERIC_FEATURES into X, use `churned` as y,
-    #       split 80/20 with stratify=y.
-    pass
-
+    )
+    return X_train,X_test,y_train,y_test
 
 def define_models():
-    """Define 6 model configurations for comparison.
 
-    The pattern is deliberate: a default vs class_weight='balanced' pair
-    at BOTH the linear and ensemble family levels. This lets you observe
-    the class_weight effect at two levels of model complexity.
-
-    The 6 configurations:
-      1. DummyClassifier(strategy='most_frequent') — baseline
-      2. LogisticRegression(max_iter=1000) — linear default (needs scaling)
-      3. LogisticRegression(class_weight='balanced', max_iter=1000) — linear balanced (needs scaling)
-      4. DecisionTreeClassifier(max_depth=5) — tree baseline
-      5. RandomForestClassifier(n_estimators=100, max_depth=10) — ensemble default
-      6. RandomForestClassifier(n_estimators=100, max_depth=10, class_weight='balanced') — ensemble balanced
-
-    LR variants require StandardScaler preprocessing; tree-based models
-    do not. Use sklearn Pipeline to pair each model with its preprocessing.
-
-    Returns:
-        Dict of {name: sklearn.pipeline.Pipeline} with 6 entries.
-        Names: 'Dummy', 'LR_default', 'LR_balanced', 'DT_depth5',
-               'RF_default', 'RF_balanced'.
-    """
-    # TODO: Build a Pipeline for each model. LR pipelines include
-    #       StandardScaler; tree pipelines use 'passthrough' for the
-    #       scaler step. All models with randomness use random_state=42.
-    pass
-
+    models ={
+        "Dummy":Pipeline([("scaler","passthrough"),
+                          ("model",DummyClassifier(strategy="most_frequent"))
+                          ]),
+        "LR_default":Pipeline([("scaler",StandardScaler()),
+                               ("model",LogisticRegression(max_iter=1000,random_state=42))
+                               ]),
+        "LR_balanced":Pipeline([("scaler",StandardScaler()),
+                                ("model",LogisticRegression(class_weight="balanced",max_iter=1000,random_state=42))
+                                ]),
+        "DT_depth5":Pipeline([
+            ("scaler","passthrough"),
+            ("model",DecisionTreeClassifier(max_depth=5,random_state=42))
+        ]),
+        "RF_default":Pipeline([("scaler","passthrough"),
+                               ("model",RandomForestClassifier(n_estimators=100,max_depth=10,random_state=42))
+                               ]),
+        "RF_balanced":Pipeline([("scaler","passthrough"),
+                                ("model",RandomForestClassifier(n_estimators=100,max_depth=10,class_weight="balanced",random_state=42))
+                                ])
+    }
+    assert "LR_default" in models
+    assert "RF_default" in models
+    print(models.keys())
+    return models
 
 def run_cv_comparison(models, X, y, n_splits=5, random_state=42):
-    """Run 5-fold stratified cross-validation on all models.
 
-    For each model, compute mean and std of: accuracy, precision, recall,
-    F1, and PR-AUC across folds. PR-AUC uses predict_proba — it is a
-    threshold-independent ranking metric.
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
-    Args:
-        models: Dict of {name: Pipeline} from define_models().
-        X: Feature DataFrame.
-        y: Target Series.
-        n_splits: Number of CV folds.
-        random_state: Random seed for StratifiedKFold.
+    results = []
 
-    Returns:
-        DataFrame with columns: model, accuracy_mean, accuracy_std,
-        precision_mean, precision_std, recall_mean, recall_std,
-        f1_mean, f1_std, pr_auc_mean, pr_auc_std.
-        One row per model (6 rows total).
-    """
-    # TODO: Create a StratifiedKFold splitter. For each model, loop over
-    #       folds: fit on train, predict on val, compute the 5 metrics.
-    #       Collect fold scores, compute mean ± std. Return as DataFrame.
-    pass
+    for name, model in models.items():
 
+        acc_list, prec_list, rec_list, f1_list, pr_list = [], [], [], [], []
+
+        for train_idx, val_idx in skf.split(X, y):
+
+            X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
+            y_train, y_val = y.iloc[train_idx], y.iloc[val_idx]
+
+            m = clone(model)
+            m.fit(X_train, y_train)
+
+            y_pred = m.predict(X_val)
+            y_proba = m.predict_proba(X_val)[:, 1]
+
+            acc_list.append(accuracy_score(y_val, y_pred))
+            prec_list.append(precision_score(y_val, y_pred, zero_division=0))
+            rec_list.append(recall_score(y_val, y_pred, zero_division=0))
+            f1_list.append(f1_score(y_val, y_pred, zero_division=0))
+            pr_list.append(average_precision_score(y_val, y_proba))
+
+        results.append({
+            "model": name,
+            "accuracy_mean": np.mean(acc_list),
+            "accuracy_std": np.std(acc_list),
+            "precision_mean": np.mean(prec_list),
+            "precision_std": np.std(prec_list),
+            "recall_mean": np.mean(rec_list),
+            "recall_std": np.std(rec_list),
+            "f1_mean": np.mean(f1_list),
+            "f1_std": np.std(f1_list),
+            "pr_auc_mean": np.mean(pr_list),
+            "pr_auc_std": np.std(pr_list),
+        })
+
+    return pd.DataFrame(results)
 
 def save_comparison_table(results_df, output_path="results/comparison_table.csv"):
-    """Save the comparison table to CSV.
-
-    Args:
-        results_df: DataFrame from run_cv_comparison().
-        output_path: Destination path.
-    """
-    # TODO: Save results_df to CSV (with index=False).
-    pass
+    results_df.to_csv(output_path,index=False)
 
 
 def plot_pr_curves_top3(models, X_test, y_test, output_path="results/pr_curves.png"):
-    """Plot PR curves for the top 3 models (by PR-AUC) on one axes and save.
-
-    The top 3 are determined by fitting each model on training data and
-    evaluating PR-AUC on the test set. Plot uses
-    PrecisionRecallDisplay.from_estimator.
-
-    Args:
-        models: Dict of {name: fitted Pipeline} — must already be fitted.
-        X_test: Test features.
-        y_test: Test labels.
-        output_path: Destination path for the PNG.
-    """
-    # TODO: Compute PR-AUC for each model on the test set. Select the top 3.
-    #       Create a figure, plot each with PrecisionRecallDisplay.from_estimator
-    #       on the same axes. Title, save, close.
-    pass
-
+    
+    scores =[]
+    for name ,model in models.items():
+        print("ACTUAL MODEL:", name, type(model))  
+        y_proba = model.predict_proba(X_test)[:,1]
+        pr_auc = average_precision_score(y_test,y_proba)
+        scores.append((name,pr_auc,model))
+        top3 = sorted(scores,key=lambda x:x[1],reverse=True)[:3]
+        plt.figure(figsize=(8,6))
+        for name,pr_auc,model in top3:
+            PrecisionRecallDisplay.from_estimator(model,X_test,y_test,name=f"{name} (AUC={pr_auc:.3f})")
+            plt.title("Top 3 precision-recall curves")
+            plt.tight_layout()
+            plt.savefig(output_path)
+            plt.close()
 
 def plot_calibration_top3(models, X_test, y_test, output_path="results/calibration.png"):
-    """Plot calibration curves for the top 3 models and save.
+    
+    scores = []
+    for name, model in models.items():
+        y_proba = model.predict_proba(X_test)[:, 1]
+        pr_auc = average_precision_score(y_test, y_proba)
+        scores.append((name, pr_auc, model))
+    top3 = sorted(scores, key=lambda x: x[1], reverse=True)[:3]
 
-    Uses CalibrationDisplay.from_estimator.
-
-    Args:
-        models: Dict of {name: fitted Pipeline} — must already be fitted.
-        X_test: Test features.
-        y_test: Test labels.
-        output_path: Destination path for the PNG.
-    """
-    # TODO: Same top 3 as PR curves. Create a figure, plot each with
-    #       CalibrationDisplay.from_estimator. Title, save, close.
-    pass
-
+    plt.figure(figsize=(8, 6))
+    for name, pr_auc, model in top3:
+        CalibrationDisplay.from_estimator(model, X_test, y_test,name=name ,n_bins=10)
+    plt.title("Calibration curves for top 3 models")
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
 
 def save_best_model(best_model, output_path="results/best_model.joblib"):
-    """Persist the best model to disk with joblib.
-
-    Args:
-        best_model: A fitted sklearn Pipeline.
-        output_path: Destination path.
-    """
-    # TODO: Call dump(best_model, output_path).
-    pass
+   
+    dump(best_model, output_path)
 
 
 def log_experiment(results_df, output_path="results/experiment_log.csv"):
-    """Log all model results with timestamps.
-
-    Produces a CSV with columns: model_name, accuracy, precision, recall,
-    f1, pr_auc, timestamp. One row per model. The timestamp records WHEN
-    the experiment was run (ISO format).
-
-    Args:
-        results_df: DataFrame from run_cv_comparison().
-        output_path: Destination path.
-    """
-    # TODO: Build a log DataFrame with columns: model_name, accuracy,
-    #       precision, recall, f1, pr_auc (use the mean values from
-    #       results_df), and a timestamp column with the current time.
-    #       Save to CSV.
-    pass
+    timestamp = datetime.now().isoformat()
+    log_df =pd.DataFrame({
+        "model_name":results_df["model"],
+        "accuracy":results_df["accuracy_mean"],
+        "precision":results_df["precision_mean"],
+        "recall":results_df["recall_mean"],
+        "f1":results_df["f1_mean"],
+        "pr_auc":results_df["pr_auc_mean"],
+        "timestamp":timestamp
+    })
+    log_df.to_csv(output_path, index=False)
 
 
 def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test, y_test,
                                      feature_names, min_diff=0.15):
-    """Find ONE test sample where RF and LR predicted probabilities differ most.
-
-    The tree-vs-linear capability demonstration. The random forest can
-    capture feature interactions, non-monotonic relationships, and threshold
-    effects that a linear model cannot express with per-feature coefficients.
-    Finding a sample where the two models disagree — and explaining WHY in
-    structural terms — is evidence that trees have capabilities linear models
-    don't, regardless of aggregate PR-AUC.
-
-    Both models are Pipelines (preprocessing included), so both accept the
-    same raw X_test input.
-
-    Args:
-        rf_model: Fitted RF Pipeline (from define_models, already fitted).
-        lr_model: Fitted LR Pipeline (from define_models, already fitted).
-        X_test: Test features DataFrame (raw — pipelines handle scaling).
-        y_test: True labels for the test set.
-        feature_names: List of feature name strings.
-        min_diff: Minimum probability difference to count as disagreement.
-
-    Returns:
-        Dict with keys:
-          - sample_idx (int): test-set row index of the selected sample
-          - feature_values (dict): {name: value} for the sample's features
-          - rf_proba (float): RF Pipeline's predicted P(churn=1)
-          - lr_proba (float): LR Pipeline's predicted P(churn=1)
-          - prob_diff (float): |rf_proba - lr_proba|
-          - true_label (int): 0 or 1
-    """
-    # TODO: Get predict_proba from both pipelines on X_test. Compute
-    #       absolute difference of P(churn=1). Find the sample with the
-    #       MAXIMUM difference (must be >= min_diff). Return the dict
-    #       with all six fields.
-    pass
-
+  
+    rf_proba = rf_model.predict_proba(X_test)[:, 1]
+    lr_proba = lr_model.predict_proba(X_test)[:, 1]
+    prob_diffs = np.abs(rf_proba - lr_proba)
+    sample_idx = np.argmax(prob_diffs)
+    if prob_diffs[sample_idx] < min_diff:
+        return None
+    feature_values = {feature: X_test.iloc[sample_idx][feature] for feature in feature_names}
+    return {
+        "sample_idx":  int(sample_idx),
+        "feature_values": feature_values,
+        "rf_proba": float(rf_proba[sample_idx]),
+        "lr_proba": float(lr_proba[sample_idx]),
+        "prob_diff": float(prob_diffs[sample_idx]),
+        "true_label": int(y_test.iloc[sample_idx])
+    }
+    return results
 
 def main():
     """Orchestrate all 9 integration tasks. Run with: python model_comparison.py"""
@@ -326,7 +305,7 @@ def main():
 
     print("\n--- All results saved to results/ ---")
     print("Write your decision memo in the PR description (Task 10).")
-
+    print("MODELS BEFORE CV:", models.keys())
 
 if __name__ == "__main__":
     main()
